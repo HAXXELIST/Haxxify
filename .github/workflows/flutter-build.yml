@@ -1,0 +1,98 @@
+name: Build HaxHealth Apex Rep v6.0 APK
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Flutter (Pinned Stable 3.27.4)
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.4'
+          channel: 'stable'
+          cache: true
+
+      - name: Ensure valid Android Gradle project
+        run: |
+          if [ ! -f "android/build.gradle" ] && [ ! -f "android/build.gradle.kts" ]; then
+            rm -rf /tmp/hax_scaffold
+            flutter create --org com.haxxel --project-name haxhealth_apex_rep --platforms android /tmp/hax_scaffold
+            cp -rn /tmp/hax_scaffold/android .
+            rm -rf /tmp/hax_scaffold
+          fi
+
+      - name: Inject permissions into AndroidManifest.xml
+        run: |
+          python3 - << 'PY'
+          import os
+          p = "android/app/src/main/AndroidManifest.xml"
+          if os.path.exists(p):
+              txt = open(p, encoding="utf-8").read()
+              perms = [
+                  '<uses-permission android:name="android.permission.INTERNET" />',
+                  '<uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />',
+              ]
+              for perm in perms:
+                  if perm not in txt:
+                      txt = txt.replace("<application", f"    {perm}\n    <application", 1)
+              open(p, "w", encoding="utf-8").write(txt)
+          PY
+
+      - name: Generate Android App Launcher Icons from app_logo.png
+        run: |
+          python3 -m pip install --quiet pillow || true
+          python3 - << 'PY'
+          import os
+          try:
+              from PIL import Image
+              logo = Image.open("assets/images/app_logo.png").convert("RGBA")
+              sizes = {
+                  "mipmap-mdpi": 48,
+                  "mipmap-hdpi": 72,
+                  "mipmap-xhdpi": 96,
+                  "mipmap-xxhdpi": 144,
+                  "mipmap-xxxhdpi": 192,
+              }
+              for folder, sz in sizes.items():
+                  d = os.path.join("android/app/src/main/res", folder)
+                  os.makedirs(d, exist_ok=True)
+                  logo.resize((sz, sz), Image.Resampling.LANCZOS).save(os.path.join(d, "ic_launcher.png"), "PNG")
+          except Exception as e:
+              print("Icon generation skipped:", e)
+          PY
+
+      - name: Install Flutter packages
+        run: flutter pub get
+
+      - name: Analyze (non-blocking)
+        continue-on-error: true
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Run unit tests
+        run: flutter test
+
+      - name: Build Release APK
+        run: flutter build apk --release --no-tree-shake-icons
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: haxhealth-apex-rep-v6-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 30
